@@ -1,0 +1,945 @@
+import { useState, useMemo, useRef, useEffect } from "react";
+
+const T = {
+bg: "#05070C", surface: "#0C1018", hover: "#151D2E",
+border: "#1C2536", borderL: "#263044",
+text: "#C8D2E0", dim: "#5E6E82", bright: "#F0F4FA",
+accent: "#3B82F6", green: "#10B981", yellow: "#F5A623", red: "#EF4444", purple: "#8B5CF6",
+mono: "'JetBrains Mono','Fira Code',monospace",
+sans: "'Instrument Sans','General Sans',system-ui,sans-serif",
+};
+const PALETTE =
+["#2563EB","#7C3AED","#DC2626","#0891B2","#E11D48","#0D9488","#CA8A04","#4F46E5","#9333EA","#EA580C","#059669","#B91C1C","#6D28D9","#D946EF","#F97316","#14B8A6"];
+const pickColor = n => PALETTE[Math.abs([...n].reduce((h, c) => ((h << 5) - h + c.charCodeAt(0)) | 0, 0)) %
+    PALETTE.length]; const inits=n=> n.split(/[\s.]+/).filter(Boolean).slice(0, 2).map(w =>
+    w[0].toUpperCase()).join("");
+    const fmt = n => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 0 });
+    const fmtD = d => { try { return new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month:
+    "short", year: "2-digit" }); } catch (e) { return d || "—"; } };
+    let _id = 1000; const uid = () => ++_id;
+
+    const CATS =
+    ["Travel","Software","Meals","Office","Equipment","Marketing","Training","Consulting","Logistics","Utilities","Subscriptions","Freelancers","Legal","Insurance","Domains","Hosting","Misc"];
+    const CATIC = {
+    Travel:"✈",Software:"⌘",Meals:"◉",Office:"▤",Equipment:"⚙",Marketing:"◈",Training:"▲",Consulting:"◆",Logistics:"⊞",Utilities:"⚡",Subscriptions:"↻",Freelancers:"⟐",Legal:"§",Insurance:"⛊",Domains:"◎",Hosting:"☁",Misc:"…"
+    };
+    const STY = { pending: { bg: "rgba(245,166,35,.12)", c: "#F5A623" }, approved: { bg: "rgba(16,185,129,.12)", c:
+    "#10B981" }, rejected: { bg: "rgba(239,68,68,.12)", c: "#EF4444" } };
+    const REGISTRARS = ["GoDaddy","Namecheap","Cloudflare","Google Domains","AWS Route
+    53","Hostinger","Porkbun","Other"];
+    const DNS_LIST = ["Cloudflare","AWS Route 53","Google Cloud DNS","NS1","Vercel","Netlify","Registrar
+    Default","Other"];
+
+    const iSt = { width: "100%", padding: "10px 14px", borderRadius: 10, border: `1px solid ${T.border}`, background:
+    T.bg, color: T.text, fontSize: 13, fontFamily: T.sans, marginBottom: 14, outline: "none" };
+    const lSt = { fontSize: 11, color: T.dim, fontFamily: T.mono, textTransform: "uppercase", letterSpacing: "0.08em",
+    display: "block", marginBottom: 5 };
+
+    /* ─── AI API ─── */
+    async function aiQuery(query, sys) {
+    try {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+    model: "claude-sonnet-4-20250514", max_tokens: 1000,
+    system: sys,
+    messages: [{ role: "user", content: query }],
+    tools: [{ type: "web_search_20250305", name: "web_search" }],
+    }),
+    });
+    const data = await res.json();
+    return (data.content || []).filter(b => b.type === "text").map(b => b.text).join("\n");
+    } catch (e) { console.error(e); return null; }
+    }
+
+    function parseJSON(raw) {
+    if (!raw) return null;
+    try { return JSON.parse(raw.replace(/```json|```/g, "").trim()); } catch (e) { return null; }
+    }
+
+    /* Search for companies worldwide */
+    async function searchCompanies(query) {
+    const raw = await aiQuery(
+    `Search for companies matching: "${query}". Include startups, small companies, large corporations — any company in
+    the world.`,
+    `You search the web for real companies. Return ONLY valid JSON array, no markdown, no backticks, no preamble. Return
+    6-10 real companies matching the query. Format: [{"name":"Company Name","sector":"Industry","description":"1
+    sentence","hq":"City, Country","website":"domain.com","publicly_traded":false,"ticker":null}]. Include companies of
+    ALL sizes — tiny startups to huge corporations. Be thorough and search the web.`
+    );
+    return parseJSON(raw);
+    }
+
+    async function fetchCompanyInfo(name) {
+    const raw = await aiQuery(
+    `Get detailed current info about the company: ${name}`,
+    `Return ONLY valid JSON, no markdown: {"description":"2 sentences","sector":"industry","founded":"year","hq":"city,
+    country","website":"domain","ceo":"name","employees":"count","publicly_traded":true/false,"ticker":"symbol or
+    null","exchange":"exchange or null","revenue":"latest annual","key_products":"brief"}`
+    );
+    return parseJSON(raw);
+    }
+
+    async function fetchStockPrice(ticker, exchange) {
+    const raw = await aiQuery(
+    `Current stock price for ${ticker} on ${exchange || "any exchange"}`,
+    `Return ONLY valid JSON:
+    {"price":number,"currency":"USD","change":number,"change_pct":number,"market_cap":"string","pe_ratio":null,"high_52w":number,"low_52w":number,"volume":"string","updated":"date"}`
+    );
+    return parseJSON(raw);
+    }
+
+    async function fetchWhois(domain) {
+    const raw = await aiQuery(
+    `WHOIS and domain info for: ${domain}`,
+    `Return ONLY valid JSON:
+    {"registrar":"name","created":"YYYY-MM-DD","expires":"YYYY-MM-DD","nameservers":["ns1"],"dns_provider":"provider","ssl_issuer":"issuer","status":"active/expired","org":"organization"}`
+    );
+    return parseJSON(raw);
+    }
+
+    /* ─── Components ─── */
+    function Spin({ size = 14, color = T.accent }) {
+    return <span style={{ display: "inline-block" , width: size, height: size, border: `2px solid ${T.border}`,
+        borderTopColor: color, borderRadius: "50%" , animation: "spin .7s linear infinite" }} />;
+    }
+    function Dot({ color = T.green, size = 6 }) {
+    return <span style={{ display: "inline-block" , width: size, height: size, borderRadius: "50%" , background: color,
+        boxShadow: `0 0 8px ${color}` }} />;
+    }
+    function Tag({ text, c }) {
+    return <span style={{ padding: "2px 7px" , borderRadius: 4, fontSize: 10, fontWeight: 500, background: `${c}15`,
+        color: c }}>{text}</span>;
+    }
+    function InfoRow({ k, v }) {
+    if (!v || v === "unknown" || v === "null" || v === null) return null;
+    return <div style={{ marginBottom: 3 }}><span style={{ color: T.dim, fontSize: 11 }}>{k}: </span><span style={{
+            color: T.text, fontSize: 12 }}>{String(v)}</span></div>;
+    }
+    function StatCard({ l, v, a, sub }) {
+    return (
+    <div style={{ background: T.surface, borderRadius: 11, padding: "14px 16px" , border: `1px solid ${T.border}`,
+        position: "relative" , overflow: "hidden" }}>
+        <div style={{ position: "absolute" , top: 0, left: 0, right: 0, height: 2, background: a, opacity: 0.5 }} />
+        <div style={{ fontFamily: T.mono, fontSize: 9, color: T.dim, textTransform: "uppercase" , letterSpacing: ".1em"
+            , marginBottom: 5 }}>{l}</div>
+        <div style={{ fontFamily: T.mono, fontSize: 20, fontWeight: 700, color: T.bright }}>{v}</div>
+        {sub && <div style={{ fontFamily: T.mono, fontSize: 11, color: a, marginTop: 2 }}>{sub}</div>}
+    </div>
+    );
+    }
+    function Empty({ icon, title, sub, btn, onBtn, color }) {
+    return (
+    <div style={{ textAlign: "center" , padding: "50px 0" , animation: "fu .4s ease" }}>
+        <div style={{ width: 56, height: 56, borderRadius: 14, background: `${color}12`, border: `1px solid ${color}25`,
+            display: "flex" , alignItems: "center" , justifyContent: "center" , margin: "0 auto 14px" , fontSize: 22 }}>
+            {icon}</div>
+        <div style={{ fontSize: 16, fontWeight: 600, color: T.bright, marginBottom: 5 }}>{title}</div>
+        <div style={{ fontSize: 13, color: T.dim, marginBottom: 16 }}>{sub}</div>
+        <button onClick={onBtn} style={{ background: color, border: "none" , color: "#fff" , padding: "9px 20px" ,
+            borderRadius: 9, fontSize: 13, fontWeight: 600, cursor: "pointer" , fontFamily: T.sans }}>{btn}</button>
+    </div>
+    );
+    }
+    function Modal({ children, close }) {
+    return (
+    <div style={{ position: "fixed" , inset: 0, background: "rgba(0,0,0,.6)" , backdropFilter: "blur(4px)" ,
+        display: "flex" , alignItems: "center" , justifyContent: "center" , zIndex: 100 }} onClick={close}>
+        <div onClick={e=> e.stopPropagation()} style={{ background: T.surface, borderRadius: 14, padding: 28, border:
+            `1px solid ${T.border}`, width: 460, maxHeight: "90vh", overflowY: "auto", animation: "fu .3s ease"
+            }}>{children}</div>
+    </div>
+    );
+    }
+
+    function ExpForm({ color, onSubmit, onCancel }) {
+    const [desc, sD] = useState(""); const [amt, sA] = useState(""); const [cat, sC] = useState(CATS[0]); const [date,
+    sDt] = useState(new Date().toISOString().slice(0, 10)); const [by, sB] = useState("");
+    const ok = desc && amt;
+    return (
+    <div>
+        <label style={lSt}>Description *</label><input value={desc} onChange={e=> sD(e.target.value)} placeholder="e.g.
+        Cloud hosting" style={iSt} autoFocus />
+        <div style={{ display: "grid" , gridTemplateColumns: "1fr 1fr" , gap: 12 }}>
+            <div><label style={lSt}>Amount (₹) *</label><input type="number" value={amt} onChange={e=>
+                sA(e.target.value)} style={iSt} /></div>
+            <div><label style={lSt}>Date</label><input type="date" value={date} onChange={e=> sDt(e.target.value)}
+                style={iSt} /></div>
+        </div>
+        <label style={lSt}>Category</label><select value={cat} onChange={e=> sC(e.target.value)} style={{ ...iSt,
+            cursor: "pointer" }}>{CATS.map(c => <option key={c} value={c}>{c}</option>)}</select>
+        <label style={lSt}>Submitted By</label><input value={by} onChange={e=> sB(e.target.value)} placeholder="Name"
+        style={iSt} />
+        <div style={{ display: "flex" , gap: 10 }}>
+            <button onClick={onCancel} style={{ flex: 1, padding: 10, borderRadius: 10, border: `1px solid ${T.border}`,
+                background: "transparent" , color: T.dim, fontSize: 13, cursor: "pointer" , fontFamily: T.sans
+                }}>Cancel</button>
+            <button disabled={!ok} onClick={()=> onSubmit({ desc, amount: Number(amt), cat, date, by: by || "Unknown"
+                })} style={{ flex: 1, padding: 10, borderRadius: 10, border: "none", background: !ok ? T.border : color,
+                color: !ok ? T.dim : "#fff", fontSize: 13, fontWeight: 600, cursor: !ok ? "default" : "pointer",
+                fontFamily: T.sans }}>Add</button>
+        </div>
+    </div>
+    );
+    }
+
+    function DomForm({ color, onSubmit, onCancel }) {
+    const [d, sD] = useState(""); const [r, sR] = useState(REGISTRARS[0]); const [dns, sDn] = useState(DNS_LIST[0]);
+    const [c, sC] = useState("1200"); const [ssl, sSl] = useState(true); const [ar, sA] = useState(true);
+    return (
+    <div>
+        <label style={lSt}>Domain *</label><input value={d} onChange={e=> sD(e.target.value)} placeholder="e.g.
+        mycompany.com" style={iSt} autoFocus />
+        <div style={{ display: "grid" , gridTemplateColumns: "1fr 1fr" , gap: 12 }}>
+            <div><label style={lSt}>Registrar</label><select value={r} onChange={e=> sR(e.target.value)} style={{
+                    ...iSt, cursor: "pointer" }}>{REGISTRARS.map(x => <option key={x} value={x}>{x}</option>)}</select>
+            </div>
+            <div><label style={lSt}>DNS</label><select value={dns} onChange={e=> sDn(e.target.value)} style={{ ...iSt,
+                    cursor: "pointer" }}>{DNS_LIST.map(x => <option key={x} value={x}>{x}</option>)}</select></div>
+        </div>
+        <label style={lSt}>Renewal (₹/yr)</label><input type="number" value={c} onChange={e=> sC(e.target.value)}
+        style={iSt} />
+        <div style={{ display: "flex" , gap: 20, marginBottom: 14 }}>
+            <label style={{ display: "flex" , alignItems: "center" , gap: 7, fontSize: 13, cursor: "pointer" , color:
+                T.text }}><input type="checkbox" checked={ssl} onChange={e=> sSl(e.target.checked)} style={{
+                accentColor: color }} /> SSL</label>
+            <label style={{ display: "flex" , alignItems: "center" , gap: 7, fontSize: 13, cursor: "pointer" , color:
+                T.text }}><input type="checkbox" checked={ar} onChange={e=> sA(e.target.checked)} style={{ accentColor:
+                color }} /> Auto-renew</label>
+        </div>
+        <div style={{ display: "flex" , gap: 10 }}>
+            <button onClick={onCancel} style={{ flex: 1, padding: 10, borderRadius: 10, border: `1px solid ${T.border}`,
+                background: "transparent" , color: T.dim, fontSize: 13, cursor: "pointer" , fontFamily: T.sans
+                }}>Cancel</button>
+            <button disabled={!d.trim()} onClick={()=> onSubmit({ domain: d.trim(), registrar: r, dns, renewCost:
+                Number(c) || 0, ssl, autoRenew: ar })} style={{ flex: 1, padding: 10, borderRadius: 10, border: "none",
+                background: !d.trim() ? T.border : color, color: !d.trim() ? T.dim : "#fff", fontSize: 13, fontWeight:
+                600, cursor: !d.trim() ? "default" : "pointer", fontFamily: T.sans }}>Add & Lookup</button>
+        </div>
+    </div>
+    );
+    }
+
+    /* ═══════════════════ MAIN ═══════════════════ */
+    export default function App() {
+    const [cos, setCos] = useState([]);
+    const [exps, setExps] = useState([]);
+    const [doms, setDoms] = useState([]);
+    const [live, setLive] = useState({});
+    const [wh, setWh] = useState({});
+    const [search, setSearch] = useState("");
+    const [searchResults, setSearchResults] = useState([]);
+    const [searching, setSearching] = useState(false);
+    const [selId, setSelId] = useState(null);
+    const [tab, setTab] = useState("overview");
+    const [ef, setEf] = useState("all");
+    const [ecf, setEcf] = useState("all");
+    const [modal, setModal] = useState(null);
+    const [autoRef, setAutoRef] = useState(false);
+    const [refInt, setRefInt] = useState(120);
+    const searchRef = useRef(null);
+    const debounceRef = useRef(null);
+
+    useEffect(() => { if (!selId && searchRef.current) searchRef.current.focus(); }, [selId]);
+
+    /* ── Live search with debounce ── */
+    const doSearch = async (q) => {
+    if (!q.trim() || q.trim().length < 2) { setSearchResults([]); return; } setSearching(true); const results=await
+        searchCompanies(q.trim()); if (Array.isArray(results)) { // Filter out already-added companies const added=new
+        Set(cos.map(c=> c.name.toLowerCase()));
+        setSearchResults(results.filter(r => r && r.name && !added.has(r.name.toLowerCase())));
+        } else {
+        setSearchResults([]);
+        }
+        setSearching(false);
+        };
+
+        const handleSearchChange = (val) => {
+        setSearch(val);
+        if (debounceRef.current) clearTimeout(debounceRef.current);
+        if (val.trim().length >= 2) {
+        debounceRef.current = setTimeout(() => doSearch(val), 800);
+        } else {
+        setSearchResults([]);
+        }
+        };
+
+        /* ── Refresh company ── */
+        const doRefresh = async (cid, name) => {
+        setLive(p => ({ ...p, [cid]: { ...p[cid], loading: true } }));
+        const info = await fetchCompanyInfo(name);
+        let stock = null;
+        if (info && info.ticker) stock = await fetchStockPrice(info.ticker, info.exchange);
+        setLive(p => ({ ...p, [cid]: { info: info || (p[cid] ? p[cid].info : null), stock: stock || (p[cid] ?
+        p[cid].stock : null), loading: false, ts: new Date().toLocaleTimeString() } }));
+        if (info && info.sector) setCos(p => p.map(c => c.id === cid ? { ...c, sector: info.sector } : c));
+        };
+
+        const doWhois = async (did, domain) => {
+        setWh(p => ({ ...p, [did]: { ...p[did], loading: true } }));
+        const data = await fetchWhois(domain);
+        setWh(p => ({ ...p, [did]: { data: data || (p[did] ? p[did].data : null), loading: false, ts: new
+        Date().toLocaleTimeString() } }));
+        if (data) setDoms(p => p.map(d => d.id !== did ? d : { ...d, registrar: data.registrar && data.registrar !==
+        "unknown" ? data.registrar : d.registrar, dns: data.dns_provider && data.dns_provider !== "unknown" ?
+        data.dns_provider : d.dns }));
+        };
+
+        /* ── Auto-refresh ── */
+        const selIdRef = useRef(selId); const cosRef = useRef(cos);
+        selIdRef.current = selId; cosRef.current = cos;
+        useEffect(() => {
+        if (!autoRef) return;
+        const iv = setInterval(() => { const sid = selIdRef.current; if (!sid) return; const co = cosRef.current.find(c
+        => c.id === sid); if (co) doRefresh(sid, co.name); }, refInt * 1000);
+        return () => clearInterval(iv);
+        }, [autoRef, refInt]);
+
+        /* ── Add company from search result ── */
+        const addFromResult = (result) => {
+        const existing = cos.find(c => c.name.toLowerCase() === result.name.toLowerCase());
+        if (existing) { setSelId(existing.id); setTab("overview"); return; }
+        const co = { id: uid(), name: result.name, sector: result.sector || "General", logo: inits(result.name), color:
+        pickColor(result.name), budget: 500000, description: result.description, hq: result.hq, website: result.website
+        };
+        setCos(p => [co, ...p]);
+        // Pre-populate live data from search result
+        if (result.description) {
+        setLive(p => ({ ...p, [co.id]: { info: { description: result.description, sector: result.sector, hq: result.hq,
+        website: result.website, publicly_traded: result.publicly_traded, ticker: result.ticker }, stock: null, loading:
+        false, ts: "from search" } }));
+        }
+        setSelId(co.id); setTab("overview"); setSearch(""); setSearchResults([]);
+        // Fetch full details in background
+        setTimeout(() => doRefresh(co.id, co.name), 500);
+        };
+
+        const addCustom = (name) => {
+        const t = name.trim(); if (!t) return;
+        const existing = cos.find(c => c.name.toLowerCase() === t.toLowerCase());
+        if (existing) { setSelId(existing.id); setTab("overview"); return; }
+        const co = { id: uid(), name: t, sector: "General", logo: inits(t), color: pickColor(t), budget: 500000 };
+        setCos(p => [co, ...p]);
+        setSelId(co.id); setTab("overview"); setSearch(""); setSearchResults([]);
+        setTimeout(() => doRefresh(co.id, co.name), 200);
+        };
+
+        /* ── Stats ── */
+        const stats = useMemo(() => {
+        const m = {};
+        cos.forEach(c => { m[c.id] = { total: 0, cnt: 0, pend: 0, domCnt: 0, domCost: 0 }; });
+        exps.forEach(e => { if (!m[e.cid]) return; m[e.cid].total += e.amount; m[e.cid].cnt++; if (e.status ===
+        "pending") m[e.cid].pend++; });
+        doms.forEach(d => { if (!m[d.cid]) return; m[d.cid].domCnt++; m[d.cid].domCost += (d.renewCost || 0); });
+        return m;
+        }, [cos, exps, doms]);
+
+        const sq = search.toLowerCase().trim();
+        const filtCos = useMemo(() => sq ? cos.filter(c => c.name.toLowerCase().includes(sq) ||
+        c.sector.toLowerCase().includes(sq)) : cos, [cos, sq]);
+
+        const sel = selId ? cos.find(c => c.id === selId) : null;
+        const coLive = selId ? live[selId] : null;
+
+        const coExps = useMemo(() => {
+        if (!selId) return [];
+        let f = exps.filter(e => e.cid === selId);
+        if (ef !== "all") f = f.filter(e => e.status === ef);
+        if (ecf !== "all") f = f.filter(e => e.cat === ecf);
+        return f.sort((a, b) => b.date.localeCompare(a.date));
+        }, [exps, selId, ef, ecf]);
+
+        const coDoms = useMemo(() => selId ? doms.filter(d => d.cid === selId) : [], [doms, selId]);
+
+        const updExp = (id, s) => setExps(p => p.map(e => e.id === id ? { ...e, status: s } : e));
+        const delExp = id => setExps(p => p.filter(e => e.id !== id));
+        const delDom = id => { setDoms(p => p.filter(d => d.id !== id)); setWh(p => { const n = { ...p }; delete n[id];
+        return n; }); };
+        const remCo = cid => { setCos(p => p.filter(c => c.id !== cid)); setExps(p => p.filter(e => e.cid !== cid));
+        setDoms(p => p.filter(d => d.cid !== cid)); if (selId === cid) setSelId(null); };
+
+        const css = `
+        *{box-sizing:border-box;margin:0}
+        ::selection{background:${sel ? sel.color : T.accent};color:#fff}
+        input:focus,select:focus{outline:none;border-color:${sel ? sel.color : T.accent}!important;box-shadow:0 0 0 3px
+        ${(sel ? sel.color : T.accent) + "22"}}
+        @keyframes fu{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+        @keyframes spin{to{transform:rotate(360deg)}}
+        @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+        @keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
+        .cv{transition:all
+        .2s}.cv:hover{background:${T.hover}!important;border-color:${T.borderL}!important;transform:translateY(-2px);box-shadow:0
+        6px 24px rgba(0,0,0,.3)}
+        .rh{transition:background .12s}.rh:hover{background:${T.hover}!important}
+        .rb{opacity:0;transition:opacity .15s;position:absolute;top:8px;right:8px}.cv:hover .rb{opacity:1}
+        .ab{transition:all .15s;opacity:.7}.ab:hover{opacity:1}
+        .sr{transition:all .15s;cursor:pointer}.sr:hover{background:${T.hover}!important;transform:translateX(4px)}
+        .shim{background:linear-gradient(90deg,${T.border} 25%,${T.borderL} 50%,${T.border} 75%);background-size:200%
+        100%;animation:shimmer 1.5s infinite}
+        ::-webkit-scrollbar{width:5px}::-webkit-scrollbar-thumb{background:${T.border};border-radius:3px}
+        `;
+
+        /* ═══ HOME ═══ */
+        if (!selId) {
+        const totAll = Object.values(stats).reduce((s, c) => s + c.total, 0);
+        return (
+        <div style={{ minHeight: "100vh" , background: T.bg, color: T.text, fontFamily: T.sans }}>
+            <link
+                href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+                rel="stylesheet" />
+            <style>
+                {
+                    css
+                }
+            </style>
+            <div style={{ padding: "28px 36px 0" , maxWidth: 1260, margin: "0 auto" }}>
+                <div style={{ display: "flex" , alignItems: "flex-end" , justifyContent: "space-between" , marginBottom:
+                    24 }}>
+                    <div>
+                        <div style={{ display: "flex" , alignItems: "center" , gap: 10, marginBottom: 6 }}>
+                            <Dot color={T.green} size={8} />
+                            <span style={{ fontFamily: T.mono, fontSize: 11, color: T.dim, letterSpacing: ".12em" ,
+                                textTransform: "uppercase" }}>ExpenseFlow · Live Tracker</span>
+                        </div>
+                        <h1 style={{ fontSize: 32, fontWeight: 700, color: T.bright, letterSpacing: "-.04em" }}>
+                            Companies</h1>
+                        <p style={{ fontSize: 13, color: T.dim, marginTop: 4 }}>Search any company in the world —
+                            real-time AI-powered lookup</p>
+                    </div>
+                    {cos.length > 0 && (
+                    <div style={{ textAlign: "right" }}>
+                        <div style={{ fontFamily: T.mono, fontSize: 10, color: T.dim, textTransform: "uppercase" }}>
+                            Total Tracked</div>
+                        <div style={{ fontFamily: T.mono, fontSize: 22, fontWeight: 700, color: T.bright }}>
+                            {fmt(totAll)}</div>
+                        <div style={{ fontSize: 11, color: T.dim }}>{cos.length} companies</div>
+                    </div>
+                    )}
+                </div>
+
+                {/* Search bar */}
+                <div style={{ position: "relative" , marginBottom: 6 }}>
+                    <span style={{ position: "absolute" , left: 16, top: "50%" , transform: "translateY(-50%)" , color:
+                        T.dim, fontSize: 16, pointerEvents: "none" }}>⌕</span>
+                    <input ref={searchRef} value={search} onChange={e=> handleSearchChange(e.target.value)}
+                    placeholder="Search any company — 'p2p.ai', 'Tesla', 'a bakery in Lagos'..." style={{ width: "100%",
+                    padding: "15px 50px 15px 44px", borderRadius: 12, border: `1px solid ${T.border}`, background:
+                    T.surface, color: T.text, fontSize: 15, fontFamily: T.sans, outline: "none" }} />
+                    <div style={{ position: "absolute" , right: 14, top: "50%" , transform: "translateY(-50%)" ,
+                        display: "flex" , gap: 8, alignItems: "center" }}>
+                        {searching &&
+                        <Spin size={16} />}
+                        {search && <button onClick={()=> { setSearch(""); setSearchResults([]); }} style={{ background:
+                            "none", border: "none", color: T.dim, cursor: "pointer", fontSize: 16 }}>✕</button>}
+                    </div>
+                </div>
+
+                {/* Live search results */}
+                {(searchResults.length > 0 || (searching && search.length >= 2)) && (
+                <div style={{ background: T.surface, borderRadius: 12, border: `1px solid ${T.border}`, marginBottom:
+                    20, overflow: "hidden" , animation: "fu .3s ease" }}>
+                    <div style={{ padding: "10px 16px" , borderBottom: `1px solid ${T.border}`, display: "flex" ,
+                        alignItems: "center" , gap: 8 }}>
+                        <Dot color={T.green} size={5} />
+                        <span style={{ fontFamily: T.mono, fontSize: 10, color: T.dim, textTransform: "uppercase" ,
+                            letterSpacing: ".1em" }}>Live Search Results</span>
+                        {searching &&
+                        <Spin size={10} />}
+                    </div>
+
+                    {searching && searchResults.length === 0 && (
+                    <div style={{ padding: 16 }}>
+                        {[1, 2, 3].map(i =>
+                        <div key={i} className="shim" style={{ height: 48, borderRadius: 8, marginBottom: 8 }} />)}
+                    </div>
+                    )}
+
+                    {searchResults.map((r, i) => {
+                    const c = pickColor(r.name);
+                    return (
+                    <div key={i} className="sr" onClick={()=> addFromResult(r)} style={{ padding: "12px 16px",
+                        borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", gap: 14,
+                        animation: `fu .3s ease ${i * .05}s both` }}>
+                        <div style={{ width: 40, height: 40, borderRadius: 10, background: `${c}15`, border: `1px solid
+                            ${c}25`, display: "flex" , alignItems: "center" , justifyContent: "center" , fontFamily:
+                            T.mono, fontWeight: 700, fontSize: 12, color: c, flexShrink: 0 }}>{inits(r.name)}</div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 14, fontWeight: 600, color: T.bright }}>{r.name}</div>
+                            <div style={{ fontSize: 11, color: T.dim, marginTop: 2, overflow: "hidden" ,
+                                textOverflow: "ellipsis" , whiteSpace: "nowrap" }}>
+                                {r.sector}{r.hq ? ` · ${r.hq}` : ""}{r.description ? ` — ${r.description}` : ""}
+                            </div>
+                        </div>
+                        <div style={{ display: "flex" , alignItems: "center" , gap: 6 }}>
+                            {r.publicly_traded &&
+                            <Tag text="Public" c={T.green} />}
+                            {r.website && <span style={{ fontSize: 11, color: T.dim }}>{r.website}</span>}
+                            <span style={{ color: c, fontSize: 18, fontWeight: 300 }}>+</span>
+                        </div>
+                    </div>
+                    );
+                    })}
+
+                    {!searching && search.trim() && (
+                    <div className="sr" onClick={()=> addCustom(search)} style={{ padding: "12px 16px", display: "flex",
+                        alignItems: "center", gap: 12, background: `${T.accent}08` }}>
+                        <span style={{ color: T.accent, fontSize: 18 }}>+</span>
+                        <span style={{ fontSize: 13, color: T.accent, fontWeight: 500 }}>Add "{search}" as custom
+                            company</span>
+                    </div>
+                    )}
+                </div>
+                )}
+
+                {/* Hint when empty */}
+                {!search && cos.length === 0 && (
+                <div style={{ textAlign: "center" , padding: "48px 0" , animation: "fu .5s" }}>
+                    <div style={{ width: 72, height: 72, borderRadius: 18, background: `${T.accent}10`, border: `1px
+                        solid ${T.accent}20`, display: "flex" , alignItems: "center" , justifyContent: "center" ,
+                        margin: "0 auto 16px" , fontSize: 28 }}>⌕</div>
+                    <div style={{ fontSize: 18, fontWeight: 600, color: T.bright, marginBottom: 6 }}>Search for any
+                        company</div>
+                    <div style={{ fontSize: 13, color: T.dim, maxWidth: 440, margin: "0 auto" , lineHeight: 1.6 }}>Type
+                        a company name above — we'll search the web in real-time and show you matching companies from
+                        around the world. Click any result to start tracking expenses and domains.</div>
+                    <div style={{ marginTop: 20, display: "flex" , gap: 8, justifyContent: "center" , flexWrap: "wrap"
+                        }}>
+                        {["p2p.ai", "Stripe", "Tesla", "Infosys", "Spotify"].map(n => (
+                        <button key={n} onClick={()=> { setSearch(n); handleSearchChange(n); }} style={{ padding: "6px
+                            14px", borderRadius: 8, border: `1px solid ${T.border}`, background: T.surface, color:
+                            T.text, fontSize: 12, cursor: "pointer", fontFamily: T.sans }}>Try "{n}"</button>
+                        ))}
+                    </div>
+                </div>
+                )}
+            </div>
+
+            {/* Tracked companies grid */}
+            {filtCos.length > 0 && (
+            <div style={{ padding: "0 36px 36px" , maxWidth: 1260, margin: "0 auto" }}>
+                <div style={{ fontFamily: T.mono, fontSize: 10, color: T.dim, textTransform: "uppercase" ,
+                    letterSpacing: ".1em" , marginBottom: 10 }}>Tracked ({filtCos.length})</div>
+                <div style={{ display: "grid" , gridTemplateColumns: "repeat(3,1fr)" , gap: 12 }}>
+                    {filtCos.map((co, i) => {
+                    const s = stats[co.id] || { total: 0, cnt: 0, pend: 0, domCnt: 0 };
+                    const li = live[co.id]; const pct = co.budget > 0 ? Math.min(s.total / co.budget * 100, 100) : 0;
+                    return (
+                    <div key={co.id} className="cv" onClick={()=> { setSelId(co.id); setTab("overview"); if
+                        (!live[co.id]) setTimeout(() => doRefresh(co.id, co.name), 100); }} style={{ background:
+                        T.surface, borderRadius: 13, padding: 20, border: `1px solid ${T.border}`, cursor: "pointer",
+                        position: "relative", overflow: "hidden", animation: `fu .35s ease ${i * .03}s both` }}>
+                        <div style={{ position: "absolute" , top: 0, left: 0, right: 0, height: 2, background:
+                            `linear-gradient(90deg,${co.color},transparent)` }} />
+                        <button className="rb" onClick={e=> { e.stopPropagation(); remCo(co.id); }} style={{ background:
+                            `${T.red}12`, border: `1px solid ${T.red}25`, color: T.red, width: 22, height: 22,
+                            borderRadius: 6, cursor: "pointer", fontSize: 11, display: "flex", alignItems: "center",
+                            justifyContent: "center" }}>✕</button>
+                        <div style={{ display: "flex" , alignItems: "center" , gap: 12, marginBottom: 12 }}>
+                            <div style={{ width: 42, height: 42, borderRadius: 11, background: `${co.color}15`, border:
+                                `1px solid ${co.color}25`, display: "flex" , alignItems: "center" ,
+                                justifyContent: "center" , fontFamily: T.mono, fontWeight: 700, fontSize: 13, color:
+                                co.color, flexShrink: 0 }}>{co.logo}</div>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ fontSize: 14, fontWeight: 600, color: T.bright, overflow: "hidden" ,
+                                    textOverflow: "ellipsis" , whiteSpace: "nowrap" }}>{co.name}</div>
+                                <div style={{ fontSize: 11, color: T.dim }}>{co.sector}</div>
+                            </div>
+                            <div style={{ display: "flex" , alignItems: "center" , gap: 5 }}>
+                                {li && li.loading &&
+                                <Spin size={12} />}
+                                {li && li.stock && typeof li.stock.change_pct === "number" && <span style={{ fontFamily:
+                                    T.mono, fontSize: 11, color: li.stock.change_pct>= 0 ? T.green : T.red, fontWeight:
+                                    600 }}>{li.stock.change_pct >= 0 ? "+" :
+                                    ""}{li.stock.change_pct.toFixed(1)}%</span>}
+                                <span style={{ color: T.dim, fontSize: 13 }}>→</span>
+                            </div>
+                        </div>
+                        {li && li.info && li.info.description && <div style={{ fontSize: 11, color: T.dim, marginBottom:
+                            10, lineHeight: 1.4, overflow: "hidden" , display: "-webkit-box" , WebkitLineClamp: 2,
+                            WebkitBoxOrient: "vertical" }}>{li.info.description}</div>}
+                        <div style={{ display: "flex" , justifyContent: "space-between" }}>
+                            <div>
+                                <div style={{ fontFamily: T.mono, fontSize: 10, color: T.dim, textTransform: "uppercase"
+                                    , marginBottom: 2 }}>Spent</div>
+                                <div style={{ fontFamily: T.mono, fontSize: 17, fontWeight: 700, color: T.bright }}>
+                                    {fmt(s.total)}</div>
+                            </div>
+                            <div style={{ textAlign: "right" }}>
+                                <div style={{ fontFamily: T.mono, fontSize: 10, color: T.dim, textTransform: "uppercase"
+                                    , marginBottom: 2 }}>Domains</div>
+                                <div style={{ fontFamily: T.mono, fontSize: 17, fontWeight: 700, color: T.bright }}>
+                                    {s.domCnt}</div>
+                            </div>
+                        </div>
+                    </div>
+                    );
+                    })}
+                </div>
+            </div>
+            )}
+        </div>
+        );
+        }
+
+        /* ═══ DETAIL VIEW ═══ */
+        const co = sel;
+        const cs = stats[co.id] || { total: 0, cnt: 0, pend: 0, domCnt: 0, domCost: 0 };
+        const info = coLive ? coLive.info : null;
+        const stock = coLive ? coLive.stock : null;
+        const catBk = {}; exps.filter(e => e.cid === co.id).forEach(e => { catBk[e.cat] = (catBk[e.cat] || 0) +
+        e.amount; });
+        const maxC = Math.max(...Object.values(catBk), 1);
+        const sortCats = Object.entries(catBk).sort((a, b) => b[1] - a[1]);
+
+        return (
+        <div style={{ minHeight: "100vh" , background: T.bg, color: T.text, fontFamily: T.sans }}>
+            <link
+                href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+                rel="stylesheet" />
+            <style>
+                {
+                    css
+                }
+            </style>
+
+            {/* Header */}
+            <div style={{ padding: "12px 36px" , borderBottom: `1px solid ${T.border}`, display: "flex" ,
+                alignItems: "center" , justifyContent: "space-between" , background: T.surface, position: "sticky" ,
+                top: 0, zIndex: 50 }}>
+                <div style={{ display: "flex" , alignItems: "center" , gap: 12 }}>
+                    <button onClick={()=> setSelId(null)} style={{ background: `${co.color}12`, border: `1px solid
+                        ${co.color}25`, color: co.color, padding: "7px 14px", borderRadius: 9, fontSize: 12, fontWeight:
+                        600, cursor: "pointer", fontFamily: T.sans }}>← Back</button>
+                    <div style={{ width: 1, height: 24, background: T.border }} />
+                    <div style={{ width: 32, height: 32, borderRadius: 8, background: `${co.color}15`, border: `1px
+                        solid ${co.color}25`, display: "flex" , alignItems: "center" , justifyContent: "center" ,
+                        fontFamily: T.mono, fontWeight: 700, fontSize: 11, color: co.color }}>{co.logo}</div>
+                    <div>
+                        <div style={{ fontSize: 15, fontWeight: 700, color: T.bright }}>{co.name}</div>
+                        <div style={{ fontSize: 11, color: T.dim }}>{co.sector}{info && info.hq ? ` · ${info.hq}` : ""}
+                        </div>
+                    </div>
+                    {coLive && coLive.loading &&
+                    <Spin size={13} />}
+                </div>
+                <div style={{ display: "flex" , gap: 7, alignItems: "center" }}>
+                    <label style={{ display: "flex" , alignItems: "center" , gap: 5, fontSize: 11, color: T.dim
+                        }}><input type="checkbox" checked={autoRef} onChange={e=> setAutoRef(e.target.checked)} style={{
+                        accentColor: co.color }} /> Auto</label>
+                    <button onClick={()=> doRefresh(co.id, co.name)} style={{ background: `${co.color}12`, border: `1px
+                        solid ${co.color}25`, color: co.color, padding: "7px 12px", borderRadius: 8, fontSize: 12,
+                        fontWeight: 600, cursor: "pointer", fontFamily: T.sans }}>⟳</button>
+                    <button onClick={()=> setModal("domain")} style={{ background: `${co.color}12`, border: `1px solid
+                        ${co.color}25`, color: co.color, padding: "7px 12px", borderRadius: 8, fontSize: 12, fontWeight:
+                        600, cursor: "pointer", fontFamily: T.sans }}>◎ Domain</button>
+                    <button onClick={()=> setModal("expense")} style={{ background: co.color, border: "none", color:
+                        "#fff", padding: "7px 14px", borderRadius: 8, fontSize: 12, fontWeight: 600, cursor: "pointer",
+                        fontFamily: T.sans }}>+ Expense</button>
+                </div>
+            </div>
+
+            <div style={{ padding: "20px 36px" , maxWidth: 1260, margin: "0 auto" }}>
+                {/* Tabs */}
+                <div style={{ display: "flex" , gap: 3, marginBottom: 18, background: T.surface, borderRadius: 9,
+                    padding: 3, border: `1px solid ${T.border}`, width: "fit-content" }}>
+                    {["overview", "expenses", "domains", "live"].map(t =>
+                    <button key={t} onClick={()=> setTab(t)} style={{ padding: "7px 16px", borderRadius: 7, border:
+                        "none", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: T.sans, background: tab
+                        === t ? co.color + "18" : "transparent", color: tab === t ? co.color : T.dim
+                        }}>{t[0].toUpperCase() + t.slice(1)}</button>
+                    )}
+                </div>
+
+                {/* OVERVIEW */}
+                {tab === "overview" && (
+                <div style={{ animation: "fu .35s" }}>
+                    <div style={{ display: "grid" , gridTemplateColumns: stock ? "repeat(5,1fr)" : "repeat(4,1fr)" ,
+                        gap: 11, marginBottom: 18 }}>
+                        <StatCard l="Total Spent" v={fmt(cs.total)} a={co.color} />
+                        <StatCard l="Budget Left" v={co.budget> 0 ? fmt(Math.max(co.budget - cs.total, 0)) : "—"}
+                            a={T.green} />
+                            <StatCard l="Pending" v={String(cs.pend)} a={T.yellow} />
+                            <StatCard l="Domains" v={String(cs.domCnt)} a={T.accent} />
+                            {stock && <StatCard l="Stock" v={`${stock.currency==="INR" ? "₹" : "$" }${stock.price}`}
+                                a={(stock.change || 0)>= 0 ? T.green : T.red} sub={`${(stock.change || 0) >= 0 ? "+" :
+                                ""}${typeof stock.change_pct === "number" ? stock.change_pct.toFixed(2) : 0}%`} />}
+                    </div>
+                    <div style={{ display: "grid" , gridTemplateColumns: "1fr 1fr" , gap: 14 }}>
+                        <div style={{ background: T.surface, borderRadius: 12, padding: 18, border: `1px solid
+                            ${T.border}` }}>
+                            <div style={{ fontFamily: T.mono, fontSize: 10, color: T.dim, textTransform: "uppercase" ,
+                                letterSpacing: ".1em" , marginBottom: 12, display: "flex" , alignItems: "center" , gap:
+                                6 }}>Company Info {coLive && coLive.loading &&
+                                <Spin size={10} />} {info && <>
+                                    <Dot color={T.green} size={4} /><span style={{ color: T.green, fontSize: 9
+                                        }}>LIVE</span>
+                                </>}
+                            </div>
+                            {info ? (
+                            <div style={{ fontSize: 13, lineHeight: 1.9 }}>
+                                {info.description && <p style={{ color: T.text, marginBottom: 8, lineHeight: 1.5 }}>
+                                    {info.description}</p>}
+                                <InfoRow k="CEO" v={info.ceo} />
+                                <InfoRow k="Founded" v={info.founded} />
+                                <InfoRow k="HQ" v={info.hq} />
+                                <InfoRow k="Employees" v={info.employees} />
+                                <InfoRow k="Revenue" v={info.revenue} />
+                                <InfoRow k="Website" v={info.website} />
+                                <InfoRow k="Products" v={info.key_products} />{info.ticker &&
+                                <InfoRow k="Ticker" v={`${info.ticker} (${info.exchange})`} />}
+                            </div>
+                            ) : coLive && coLive.loading ?
+                            <div className="shim" style={{ height: 100, borderRadius: 6 }} /> : <div style={{ color:
+                                T.dim }}>Click ⟳ to fetch live info</div>}
+                        </div>
+                        <div style={{ background: T.surface, borderRadius: 12, padding: 18, border: `1px solid
+                            ${T.border}` }}>
+                            <div style={{ fontFamily: T.mono, fontSize: 10, color: T.dim, textTransform: "uppercase" ,
+                                letterSpacing: ".1em" , marginBottom: 12 }}>Recent Activity</div>
+                            {exps.filter(e => e.cid === co.id).slice(0, 7).map(exp => (
+                            <div key={exp.id} style={{ display: "flex" , alignItems: "center" , gap: 8, padding: "7px 0"
+                                , borderBottom: `1px solid ${T.border}` }}>
+                                <span style={{ fontSize: 11 }}>{CATIC[exp.cat] || "·"}</span>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ fontSize: 12, fontWeight: 500, color: T.bright, overflow: "hidden" ,
+                                        textOverflow: "ellipsis" , whiteSpace: "nowrap" }}>{exp.desc}</div>
+                                    <div style={{ fontSize: 10, color: T.dim }}>{fmtD(exp.date)}</div>
+                                </div>
+                                <span style={{ fontFamily: T.mono, fontSize: 12, fontWeight: 600, color: T.bright
+                                    }}>{fmt(exp.amount)}</span>
+                                <span style={{ width: 5, height: 5, borderRadius: "50%" , background: STY[exp.status].c
+                                    }} />
+                            </div>
+                            ))}
+                            {exps.filter(e => e.cid === co.id).length === 0 && <div style={{ color: T.dim, fontSize: 13
+                                }}>No expenses yet.</div>}
+                        </div>
+                    </div>
+                </div>
+                )}
+
+                {/* EXPENSES */}
+                {tab === "expenses" && (
+                <div style={{ animation: "fu .35s" }}>
+                    {exps.filter(e => e.cid === selId).length === 0 ? <Empty icon="📋" title="No expenses"
+                        sub="Start tracking" btn="+ Add" onBtn={()=> setModal("expense")} color={co.color} /> : (<>
+                            <div style={{ display: "flex" , gap: 7, marginBottom: 12, flexWrap: "wrap" }}>
+                                {["all", "pending", "approved", "rejected"].map(v => <button key={v} onClick={()=>
+                                    setEf(v)} style={{ padding: "6px 12px", borderRadius: 7, fontSize: 12, fontWeight:
+                                    500, cursor: "pointer", fontFamily: T.sans, border: `1px solid ${ef === v ? co.color
+                                    + "40" : T.border}`, background: ef === v ? co.color + "15" : "transparent", color:
+                                    ef === v ? co.color : T.dim }}>{v[0].toUpperCase() + v.slice(1)}</button>)}
+                                <select value={ecf} onChange={e=> setEcf(e.target.value)} style={{ marginLeft: "auto",
+                                    padding: "6px 10px", borderRadius: 7, border: `1px solid ${T.border}`, background:
+                                    T.surface, color: T.text, fontSize: 12, fontFamily: T.sans, outline: "none" }}>
+                                    <option value="all">All Categories</option>{CATS.map(c => <option key={c} value={c}>
+                                        {c}</option>)}</select>
+                            </div>
+                            <div style={{ background: T.surface, borderRadius: 11, border: `1px solid ${T.border}`,
+                                overflow: "hidden" }}>
+                                <div style={{ display: "grid" , gridTemplateColumns: "2fr 1fr 1fr .7fr 1.2fr" ,
+                                    padding: "8px 16px" , borderBottom: `1px solid ${T.border}`, fontSize: 10,
+                                    fontFamily: T.mono, color: T.dim, textTransform: "uppercase" }}>
+                                    <span>Description</span><span>Category</span><span>Amount</span><span>Status</span><span
+                                        style={{ textAlign: "right" }}>Actions</span></div>
+                                {coExps.length === 0 && <div style={{ padding: 30, textAlign: "center" , color: T.dim
+                                    }}>No matches.</div>}
+                                {coExps.map(exp => { const st = STY[exp.status]; return (
+                                <div key={exp.id} className="rh" style={{ display: "grid" ,
+                                    gridTemplateColumns: "2fr 1fr 1fr .7fr 1.2fr" , padding: "11px 16px" , borderBottom:
+                                    `1px solid ${T.border}`, alignItems: "center" }}>
+                                    <div>
+                                        <div style={{ fontSize: 13, fontWeight: 500, color: T.bright }}>{exp.desc}</div>
+                                        <div style={{ fontSize: 10, color: T.dim, marginTop: 2 }}>{fmtD(exp.date)} ·
+                                            {exp.by}</div>
+                                    </div>
+                                    <div style={{ fontSize: 12 }}>{CATIC[exp.cat] || "·"} {exp.cat}</div>
+                                    <div style={{ fontFamily: T.mono, fontSize: 13, fontWeight: 600, color: T.bright }}>
+                                        {fmt(exp.amount)}</div>
+                                    <span style={{ display: "inline-flex" , alignItems: "center" , gap: 4,
+                                        padding: "2px 8px" , borderRadius: 5, fontSize: 10, fontWeight: 500, background:
+                                        st.bg, color: st.c, width: "fit-content" }}><span style={{ width: 4, height: 4,
+                                            borderRadius: "50%" , background: st.c }} />{exp.status}</span>
+                                    <div style={{ display: "flex" , gap: 5, justifyContent: "flex-end" }}>
+                                        {exp.status === "pending" ? (<><button className="ab" onClick={()=>
+                                                updExp(exp.id, "approved")} style={{ padding: "4px 10px", borderRadius:
+                                                5, border: `1px solid ${T.green}35`, background: `${T.green}10`, color:
+                                                T.green, fontSize: 10, fontWeight: 600, cursor: "pointer", fontFamily:
+                                                T.sans }}>Approve</button><button className="ab" onClick={()=>
+                                                updExp(exp.id, "rejected")} style={{ padding: "4px 10px", borderRadius:
+                                                5, border: `1px solid ${T.red}35`, background: `${T.red}10`, color:
+                                                T.red, fontSize: 10, fontWeight: 600, cursor: "pointer", fontFamily:
+                                                T.sans }}>Reject</button></>) : <button className="ab" onClick={()=>
+                                            updExp(exp.id, "pending")} style={{ padding: "4px 10px", borderRadius: 5,
+                                            border: `1px solid ${T.border}`, color: T.dim, fontSize: 10, cursor:
+                                            "pointer", fontFamily: T.sans, background: "transparent" }}>Reset</button>}
+                                        <button className="ab" onClick={()=> delExp(exp.id)} style={{ padding: "4px
+                                            7px", borderRadius: 5, border: `1px solid ${T.red}20`, color: T.red,
+                                            fontSize: 10, cursor: "pointer", background: "transparent", opacity: .4
+                                            }}>✕</button>
+                                    </div>
+                                </div>); })}
+                            </div>
+                        </>)}
+                </div>
+                )}
+
+                {/* DOMAINS */}
+                {tab === "domains" && (
+                <div style={{ animation: "fu .35s" }}>
+                    {coDoms.length === 0 ? <Empty icon="◎" title="No domains" sub="Track domains" btn="+ Add"
+                        onBtn={()=> setModal("domain")} color={co.color} /> : (
+                        <div style={{ display: "grid" , gridTemplateColumns: "repeat(2,1fr)" , gap: 12 }}>
+                            {coDoms.map((d, i) => { const dw = wh[d.id]; return (
+                            <div key={d.id} style={{ background: T.surface, borderRadius: 12, padding: 18, border: `1px
+                                solid ${T.border}`, animation: `fu .3s ease ${i * .04}s both` }}>
+                                <div style={{ display: "flex" , justifyContent: "space-between" , marginBottom: 12 }}>
+                                    <div>
+                                        <div style={{ fontSize: 16, fontWeight: 700, color: T.bright, fontFamily: T.mono
+                                            }}>{d.domain}</div>
+                                        <div style={{ display: "flex" , gap: 6, marginTop: 5 }}>{d.ssl &&
+                                            <Tag text="SSL ✓" c={T.green} />}{d.autoRenew &&
+                                            <Tag text="Auto-renew" c={T.accent} />}
+                                        </div>
+                                    </div>
+                                    <div style={{ display: "flex" , gap: 5 }}>
+                                        <button onClick={()=> doWhois(d.id, d.domain)} style={{ background:
+                                            `${co.color}12`, border: `1px solid ${co.color}25`, color: co.color, width:
+                                            28, height: 28, borderRadius: 7, cursor: "pointer", fontSize: 12, display:
+                                            "flex", alignItems: "center", justifyContent: "center" }}>{dw && dw.loading
+                                            ?
+                                            <Spin size={10} color={co.color} /> : "⟳"}
+                                        </button>
+                                        <button onClick={()=> delDom(d.id)} style={{ background: `${T.red}10`, border:
+                                            `1px solid ${T.red}20`, color: T.red, width: 28, height: 28, borderRadius:
+                                            7, cursor: "pointer", fontSize: 11, display: "flex", alignItems: "center",
+                                            justifyContent: "center", opacity: .5 }}>✕</button>
+                                    </div>
+                                </div>
+                                <div style={{ display: "grid" , gridTemplateColumns: "1fr 1fr 1fr" , gap: 8, fontSize:
+                                    12 }}>
+                                    <InfoRow k="Registrar" v={d.registrar} />
+                                    <InfoRow k="DNS" v={d.dns} />
+                                    <div><span style={{ color: T.dim, fontSize: 11 }}>Renewal: </span><span style={{
+                                            fontFamily: T.mono, fontWeight: 600, color: T.bright }}>{fmt(d.renewCost ||
+                                            0)}/yr</span></div>
+                                </div>
+                                {dw && dw.data && (<div style={{ marginTop: 12, paddingTop: 10, borderTop: `1px solid
+                                    ${T.border}` }}>
+                                    <div style={{ fontFamily: T.mono, fontSize: 9, color: co.color,
+                                        textTransform: "uppercase" , letterSpacing: ".1em" , marginBottom: 8,
+                                        display: "flex" , alignItems: "center" , gap: 6 }}>
+                                        <Dot color={T.green} size={4} /> Live WHOIS {dw.ts && <span style={{ color:
+                                            T.dim, marginLeft: "auto" }}>⟳ {dw.ts}</span>}
+                                    </div>
+                                    <div style={{ display: "grid" , gridTemplateColumns: "1fr 1fr 1fr" , gap: 6,
+                                        fontSize: 12 }}>
+                                        <InfoRow k="Created" v={dw.data.created} />
+                                        <InfoRow k="Expires" v={dw.data.expires} />
+                                        <InfoRow k="Status" v={dw.data.status} />
+                                        <InfoRow k="SSL" v={dw.data.ssl_issuer} />
+                                        <InfoRow k="Org" v={dw.data.org} />
+                                        <InfoRow k="DNS" v={dw.data.dns_provider} />
+                                    </div>
+                                    {dw.data.nameservers && dw.data.nameservers.length > 0 && <div style={{ marginTop:
+                                        6, fontSize: 11, color: T.dim }}>NS: {dw.data.nameservers.join(", ")}</div>}
+                                </div>)}
+                                {dw && dw.loading && !dw.data && <div style={{ marginTop: 12, paddingTop: 10, borderTop:
+                                    `1px solid ${T.border}` }}>
+                                    <div className="shim" style={{ height: 50, borderRadius: 6 }} />
+                                </div>}
+                            </div>); })}
+                        </div>
+                        )}
+                </div>
+                )}
+
+                {/* LIVE DATA */}
+                {tab === "live" && (
+                <div style={{ animation: "fu .35s" }}>
+                    <div style={{ display: "flex" , gap: 10, marginBottom: 16 }}>
+                        <button onClick={()=> doRefresh(co.id, co.name)} style={{ background: co.color, border: "none",
+                            color: "#fff", padding: "9px 16px", borderRadius: 9, fontSize: 13, fontWeight: 600, cursor:
+                            "pointer", fontFamily: T.sans, display: "flex", alignItems: "center", gap: 7 }}>{coLive &&
+                            coLive.loading ?
+                            <Spin size={12} color="#fff" /> : "⟳"} Refresh All
+                        </button>
+                        {coDoms.length > 0 && <button onClick={()=> coDoms.forEach(d => doWhois(d.id, d.domain))}
+                            style={{ background: `${co.color}12`, border: `1px solid ${co.color}25`, color: co.color,
+                            padding: "9px 16px", borderRadius: 9, fontSize: 13, fontWeight: 600, cursor: "pointer",
+                            fontFamily: T.sans }}>⟳ All WHOIS</button>}
+                        {coLive && coLive.ts && <span style={{ fontSize: 11, color: T.dim, marginLeft: "auto" ,
+                            alignSelf: "center" }}>Last: {coLive.ts}</span>}
+                    </div>
+                    <div style={{ display: "grid" , gridTemplateColumns: "1fr 1fr" , gap: 14 }}>
+                        <div style={{ background: T.surface, borderRadius: 12, padding: 18, border: `1px solid
+                            ${T.border}` }}>
+                            <div style={{ fontFamily: T.mono, fontSize: 10, color: T.dim, textTransform: "uppercase" ,
+                                letterSpacing: ".1em" , marginBottom: 12, display: "flex" , alignItems: "center" , gap:
+                                6 }}>Company Intel {coLive && coLive.loading &&
+                                <Spin size={10} />} {info && <>
+                                    <Dot color={T.green} size={4} /><span style={{ color: T.green, fontSize: 9
+                                        }}>LIVE</span>
+                                </>}
+                            </div>
+                            {info ? <div style={{ fontSize: 13, lineHeight: 1.9 }}>{info.description && <p style={{
+                                    color: T.text, marginBottom: 8, lineHeight: 1.5 }}>{info.description}</p>}
+                                <InfoRow k="CEO" v={info.ceo} />
+                                <InfoRow k="Founded" v={info.founded} />
+                                <InfoRow k="HQ" v={info.hq} />
+                                <InfoRow k="Employees" v={info.employees} />
+                                <InfoRow k="Revenue" v={info.revenue} />
+                                <InfoRow k="Website" v={info.website} />
+                                <InfoRow k="Products" v={info.key_products} />{info.ticker &&
+                                <InfoRow k="Ticker" v={`${info.ticker} (${info.exchange})`} />}
+                            </div> : coLive && coLive.loading ?
+                            <div className="shim" style={{ height: 100, borderRadius: 6 }} /> : <div style={{ color:
+                                T.dim }}>Click Refresh.</div>}
+                        </div>
+                        <div style={{ background: T.surface, borderRadius: 12, padding: 18, border: `1px solid
+                            ${T.border}` }}>
+                            <div style={{ fontFamily: T.mono, fontSize: 10, color: T.dim, textTransform: "uppercase" ,
+                                letterSpacing: ".1em" , marginBottom: 12, display: "flex" , alignItems: "center" , gap:
+                                6 }}>Stock {stock && <>
+                                    <Dot color={T.green} size={4} /><span style={{ color: T.green, fontSize: 9
+                                        }}>LIVE</span>
+                                </>}</div>
+                            {stock ? <div>
+                                <div style={{ display: "flex" , alignItems: "baseline" , gap: 10, marginBottom: 14 }}>
+                                    <span style={{ fontFamily: T.mono, fontSize: 34, fontWeight: 700, color: T.bright
+                                        }}>{stock.currency === "INR" ? "₹" : "$"}{stock.price}</span><span style={{
+                                        fontFamily: T.mono, fontSize: 15, fontWeight: 600, color: (stock.change || 0)>=
+                                        0 ? T.green : T.red }}>{(stock.change || 0) >= 0 ? "+" : ""}{typeof
+                                        stock.change_pct === "number" ? stock.change_pct.toFixed(2) : 0}%</span></div>
+                                <div style={{ display: "grid" , gridTemplateColumns: "1fr 1fr" , gap: 8, fontSize: 13
+                                    }}>
+                                    <InfoRow k="Market Cap" v={stock.market_cap} />
+                                    <InfoRow k="P/E" v={stock.pe_ratio !=null ? String(stock.pe_ratio) : null} />
+                                    <InfoRow k="52W High" v={stock.high_52w !=null ? String(stock.high_52w) : null} />
+                                    <InfoRow k="52W Low" v={stock.low_52w !=null ? String(stock.low_52w) : null} />
+                                    <InfoRow k="Volume" v={stock.volume} />
+                                </div>
+                            </div> : info && info.publicly_traded === false ? <div style={{ color: T.dim }}>Not publicly
+                                traded.</div> : coLive && coLive.loading ?
+                            <div className="shim" style={{ height: 100, borderRadius: 6 }} /> : <div style={{ color:
+                                T.dim }}>Click Refresh.</div>}
+                        </div>
+                    </div>
+                </div>
+                )}
+            </div>
+
+            {modal === "expense" && <Modal close={()=> setModal(null)}><h2 style={{ fontSize: 17, fontWeight: 700,
+                    color: T.bright, marginBottom: 18 }}>Add Expense — {co.name}</h2>
+                <ExpForm color={co.color} onSubmit={d=> { setExps(p => [{ id: uid(), cid: selId, ...d, status: "pending"
+                    }, ...p]); setModal(null); }} onCancel={() => setModal(null)} />
+            </Modal>}
+            {modal === "domain" && <Modal close={()=> setModal(null)}><h2 style={{ fontSize: 17, fontWeight: 700, color:
+                    T.bright, marginBottom: 18 }}>Add Domain — {co.name}</h2>
+                <DomForm color={co.color} onSubmit={d=> { const did = uid(); setDoms(p => [{ id: did, cid: selId, ...d
+                    }, ...p]); setModal(null); setTimeout(() => doWhois(did, d.domain), 300); }} onCancel={() =>
+                    setModal(null)} />
+            </Modal>}
+        </div>
+        );
+        }
